@@ -24,11 +24,14 @@ M._pre_check = function()
 	return true
 end
 
-local function get_git_refs(repo)
+local function get_git_refs(repo, tag)
 	local git_cmd = {
 		"git",
 		"ls-remote",
+		"--tags",
+		"--branches",
 		repo,
+		"refs/tags/" .. tag,
 	}
 
 	local ret_lines = {}
@@ -42,13 +45,47 @@ local function get_git_refs(repo)
 	local lines = vim.split(out, "\n", { trimempty = true })
 
 	for _, line in ipairs(lines) do
-		local branch = line:match("^.+%s+refs/heads/(.+)$") or line:match(".+%s+refs/tags/(.+)$")
+		local branch = line:match("^.+%s+refs/heads/([a-zA-Z0-9%.%-_]+)$")
+			or line:match(".+%s+refs/tags/([a-zA-Z0-9%.%-_]+)")
 		if branch ~= nil then
 			table.insert(ret_lines, branch)
 		end
 	end
 
+	table.sort(ret_lines, function(lhs, rhs)
+		return lhs > rhs
+	end)
+
 	return ret_lines
+end
+
+local function is_up_to_date(path, version)
+	local git_cmd = {
+		"git",
+		"describe",
+		"--all",
+		"--exact-match",
+		version,
+	}
+
+	local cwd = vim.fn.getcwd(0, 0)
+
+	if not vim.uv.fs_stat(path) then
+		return false
+	end
+
+	vim.api.nvim_set_current_dir(path)
+
+	local out = vim.fn.system(git_cmd)
+
+	if vim.v.shell_error ~= 0 then
+		return false
+	end
+
+	local entries = vim.split(out, "\n", { trimempty = true })
+	local entry = #entries > 0 and entries[1] or ""
+
+	return entry:match(version .. "$")
 end
 
 local function get_plugin_name(name, source)
@@ -78,22 +115,14 @@ local function plug_clone_repo(spec)
 
 	spec.path = plug_path
 
-	if vim.uv.fs_stat(plug_path) then
-		return true
+	-- Check if we have a range for version
+	if plug_version:match("%*") then
+		local versions = get_git_refs(plug_repo, plug_version)
+		plug_version = #versions > 0 and versions[1] or plug_version
 	end
 
-	-- Check if we have a range for version
-	if version_t == "table" then
-		local versions = get_git_refs(plug_repo)
-
-		for _, v in pairs(versions) do
-			if version:has(v) then
-				plug_version = v
-				break
-			end
-		end
-	else
-		plug_version = version
+	if is_up_to_date(plug_path, plug_version) then
+		return true
 	end
 
 	local git_cmd = {
@@ -106,7 +135,7 @@ local function plug_clone_repo(spec)
 		plug_path,
 	}
 
-	print("[plug-easy] cloning repo '" .. plug_repo .. "'")
+	print("[plug-easy] cloning repo '" .. repo .. "' (" .. plug_version .. ")")
 	local out = vim.fn.system(git_cmd)
 	if vim.v.shell_error ~= 0 then
 		error("[plug-easy] Error while cloning '" .. plug_repo .. "': " .. out)
