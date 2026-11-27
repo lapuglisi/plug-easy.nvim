@@ -1,7 +1,3 @@
--- NOTE:
--- TODO: first install fails!!!!
--- NOTE:
-
 local M = {}
 local config_table = {}
 
