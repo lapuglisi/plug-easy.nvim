@@ -58,22 +58,38 @@ end
 local function is_up_to_date(path, version)
 	local git_cmd = {
 		"git",
+		"-C",
+		path,
+		"branch",
+		"--show-current",
+	}
+
+	if not vim.uv.fs_stat(path) then
+		return false
+	end
+
+	local out = vim.fn.system(git_cmd)
+	if vim.v.shell_error ~= 0 then
+		return false
+	end
+
+	-- Check if branch matches
+	if out:match("^" .. version) then
+		return true
+	end
+
+	-- Branch didn't match
+	git_cmd = {
+		"git",
+		"-C",
+		path,
 		"describe",
 		"--all",
 		"--exact-match",
 		version,
 	}
 
-	local cwd = vim.fn.getcwd(0, 0)
-
-	if not vim.uv.fs_stat(path) then
-		return false
-	end
-
-	vim.api.nvim_set_current_dir(path)
-
-	local out = vim.fn.system(git_cmd)
-
+	out = vim.fn.system(git_cmd)
 	if vim.v.shell_error ~= 0 then
 		return false
 	end
@@ -117,9 +133,16 @@ local function plug_clone_repo(spec)
 		plug_version = #versions > 0 and versions[1] or plug_version
 	end
 
+	if vim.uv.fs_stat(plug_path) then
+		return true
+	end
+
+	--[[
 	if is_up_to_date(plug_path, plug_version) then
 		return true
 	end
+	]]
+	--
 
 	local git_cmd = {
 		"git",
@@ -170,12 +193,6 @@ M.has_plugin = function(spec)
 			found = true
 			break
 		end
-	end
-
-	if found then
-		-- print("### has_plugin: dependency", spec_name, "is installed")
-	else
-		-- print("### has_plugin: dependency", spec_name, "not found")
 	end
 
 	return found
