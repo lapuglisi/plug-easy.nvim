@@ -1,5 +1,4 @@
 local M = {}
-local config_table = {}
 
 local plug_root_path = vim.fn.stdpath("data") .. "/lapuglisi"
 
@@ -10,6 +9,7 @@ end
 M._threads = {}
 
 M._done = {}
+M._plugins = {}
 
 M._pre_check = function()
 	if not vim.fn.executable("git") then
@@ -55,51 +55,6 @@ local function get_git_refs(repo, tag)
 	return ret_lines
 end
 
-local function is_up_to_date(path, version)
-	local git_cmd = {
-		"git",
-		"-C",
-		path,
-		"branch",
-		"--show-current",
-	}
-
-	if not vim.uv.fs_stat(path) then
-		return false
-	end
-
-	local out = vim.fn.system(git_cmd)
-	if vim.v.shell_error ~= 0 then
-		return false
-	end
-
-	-- Check if branch matches
-	if out:match("^" .. version) then
-		return true
-	end
-
-	-- Branch didn't match
-	git_cmd = {
-		"git",
-		"-C",
-		path,
-		"describe",
-		"--all",
-		"--exact-match",
-		version,
-	}
-
-	out = vim.fn.system(git_cmd)
-	if vim.v.shell_error ~= 0 then
-		return false
-	end
-
-	local entries = vim.split(out, "\n", { trimempty = true })
-	local entry = #entries > 0 and entries[1] or ""
-
-	return entry:match(version .. "$")
-end
-
 local function get_plugin_name(name, source)
 	local source = source or ""
 	local name_from_source = source:match("^.+/(.+)$")
@@ -118,7 +73,6 @@ end
 local function plug_clone_repo(spec)
 	local repo = spec.src
 	local version = spec.version or "main"
-	local version_t = type(version)
 
 	local plug_version = version
 	local plug_repo = gh(repo)
@@ -134,15 +88,9 @@ local function plug_clone_repo(spec)
 	end
 
 	if vim.uv.fs_stat(plug_path) then
+		spec.version = plug_version
 		return true
 	end
-
-	--[[
-	if is_up_to_date(plug_path, plug_version) then
-		return true
-	end
-	]]
-	--
 
 	local git_cmd = {
 		"git",
@@ -161,6 +109,7 @@ local function plug_clone_repo(spec)
 		return false
 	end
 
+	spec.version = plug_version
 	return true
 end
 
@@ -187,7 +136,7 @@ M.has_plugin = function(spec)
 	local done_name = ""
 	local spec_name = get_plugin_name(spec.name, spec.src)
 	local found = false
-	for i, v in ipairs(M._done) do
+	for _, v in ipairs(M._done) do
 		done_name = get_plugin_name(v.name, v.src)
 		if done_name == spec_name then
 			found = true
@@ -303,6 +252,11 @@ local function setup_spec(spec)
 		spec.src = spec.src or spec[1]
 	end
 
+	-- Add to global _plugins table
+	if not M.has_plugin(spec) then
+		table.insert(M._plugins, spec)
+	end
+
 	local co = coroutine.create(function(plugin)
 		if plug_clone_repo(plugin) then
 			co_callback(plugin)
@@ -316,13 +270,61 @@ local function setup_spec(spec)
 	}
 end
 
-M.setup = function(specs)
+M.update = function()
+	coroutine.wrap(function()
+		local co = coroutine.running()
+		local left = #M._plugins
+		local results = {}
+
+		if left == 0 then
+			return
+		end
+
+		for _, spec in ipairs(M._plugins) do
+			local repo = get_dir_name(spec)
+			local plug_path = plug_root_path .. "/" .. repo
+
+			local git_cmd = {
+				"git",
+				"-C",
+				plug_path,
+				"fetch",
+				"--all",
+			}
+
+			vim.system(git_cmd, { text = true }, function(obj)
+				vim.schedule(function()
+					vim.notify("[plug-easy] updated " .. spec.name)
+				end)
+
+				results[spec.name] = {
+					code = obj.code,
+					output = (obj.stdout or "") .. (obj.stderr or ""),
+				}
+			end)
+
+			left = left - 1
+
+			if left == 0 then
+				vim.schedule(function()
+					coroutine.resume(co)
+				end)
+			end
+		end
+
+		coroutine.yield()
+	end)()
+
+	return true
+end
+
+M.setup = function(plugins)
 	if not M._pre_check() then
 		error("plug-easy: pre-check failed")
 		return nil
 	end
 
-	local specs = specs or {}
+	local specs = plugins or {}
 
 	for _, spec in pairs(specs) do
 		local deps = spec.dependencies or {}
@@ -334,6 +336,12 @@ M.setup = function(specs)
 	end
 
 	setup_plugins()
+
+	vim.api.nvim_create_user_command("PlugUpdate", function()
+		require("plug-easy").update()
+	end, {
+		desc = "Updates all plug-easy plugins",
+	})
 end
 
 return M
